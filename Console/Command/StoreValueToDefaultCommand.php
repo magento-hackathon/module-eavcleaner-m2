@@ -2,6 +2,7 @@
 
 namespace Hackathon\EAVCleaner\Console\Command;
 
+use Magento\Framework\App\ProductMetadata;
 use Magento\Framework\App\ProductMetadataInterface;
 use Magento\Framework\App\ResourceConnection;
 use Magento\Framework\Model\ResourceModel\IteratorFactory;
@@ -30,7 +31,7 @@ class StoreValueToDefaultCommand extends Command
         IteratorFactory $iteratorFactory,
         ProductMetaDataInterface $productMetaData,
         ResourceConnection $resourceConnection,
-        string $name = null
+        ?string $name = null
     ) {
         parent::__construct($name);
 
@@ -118,7 +119,7 @@ class StoreValueToDefaultCommand extends Command
         $dbWrite = $this->resourceConnection->getConnection('core_write');
         $counts = [];
         $tables = ['varchar', 'int', 'decimal', 'text', 'datetime'];
-        $column = $this->productMetaData->getEdition() === 'Enterprise' ? 'row_id' : 'entity_id';
+        $column = $this->productMetaData->getEdition() !== ProductMetadata::EDITION_NAME ? 'row_id' : 'entity_id';
 
         foreach ($tables as $table) {
             // Select all non-global values
@@ -126,27 +127,27 @@ class StoreValueToDefaultCommand extends Command
 
             // NULL values are handled separately
 
-            $sql = 'SELECT * FROM '.$fullTableName.' WHERE store_id != 0';
-            $sql .= ' AND store_id = '.$storeId;
-            $sql .= ' AND attribute_id = '.$attributeId;
-            $sql .= ' AND value IS NOT NULL';
-
-            $query = $dbRead->query($sql);
+            $query = $dbRead->select()
+                ->from($fullTableName)
+                ->where('store_id != ?', 0)
+                ->where('store_id = ?', (int)$storeId)
+                ->where('attribute_id = ?', (int)$attributeId)
+                ->where('value IS NOT NULL');
 
             $iterator = $this->iteratorFactory->create();
             $iterator->walk($query, [function (array $result) use ($column, &$counts, $dbRead, $dbWrite, $fullTableName, $isDryRun, $output): void {
                 $row = $result['row'];
-                $output->writeln('updating entity '.$row['entity_id'].' value: '.$row['value']);
-                if(!$isDryRun){
-                    $dbWrite->query(
-                        'INSERT INTO '.$fullTableName.' ('.$column.', attribute_id, store_id, value) values (?, ?, ?, ?) ON DUPLICATE KEY UPDATE value = ?',
+                $output->writeln('updating entity ' . $row[$column] . ' value: ' . $row['value']);
+                if (!$isDryRun) {
+                    $dbWrite->insertOnDuplicate(
+                        $fullTableName,
                         [
-                            $row['entity_id'],
-                            $row['attribute_id'],
-                            0,
-                            $row['value'],
-                            $row['value']
-                        ]
+                            $column => $row[$column],
+                            'attribute_id' => $row['attribute_id'],
+                            'store_id' => 0,
+                            'value' => $row['value'],
+                        ],
+                        ['value']
                     );
                 }
             }]);
